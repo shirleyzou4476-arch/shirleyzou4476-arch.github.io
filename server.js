@@ -8,7 +8,7 @@ import {randomBytes,createHash,timingSafeEqual,randomUUID} from 'node:crypto';
 
 const {Pool}=pg;
 const root=fileURLToPath(new URL('.',import.meta.url));
-export const MAX_SORTING_LOCATIONS=50;
+export const MAX_SORTING_LOCATIONS=Infinity;
 export const WAREHOUSE_TIME_ZONE='America/Chicago';
 export const pool=process.env.DATABASE_URL?new Pool({connectionString:process.env.DATABASE_URL,ssl:process.env.NODE_ENV==='production'?{rejectUnauthorized:false}:undefined}):null;
 const SESSION_DAYS=7;
@@ -94,6 +94,10 @@ async function openCycle(client,date,user='system',mode='auto',startedAt=new Dat
 }
 async function closeCycle(client,cycle){await client.query(`UPDATE daily_cycles SET status='closed',closed_at=now() WHERE id=$1`,[cycle.id])}
 
+async function migrateUnlimited(){
+  if(!pool)return;
+  await pool.query('ALTER TABLE sorting_locations DROP CONSTRAINT IF EXISTS sorting_locations_location_number_check');
+}
 const server=http.createServer(async(req,res)=>{
   const url=new URL(req.url,'http://localhost');const path=url.pathname;
   if(req.method==='OPTIONS'){
@@ -222,11 +226,11 @@ const server=http.createServer(async(req,res)=>{
         const cycle=await openCycle(client,date,req.user.id,'auto',scannedAt);
         await client.query('SELECT pg_advisory_xact_lock(hashtext($1))',[`dockflow:assignments:${cycle.id}`]);
         const skuAssignments=(await client.query(`SELECT da.* FROM daily_assignments da WHERE da.cycle_id=$1 AND da.sku=$2 ORDER BY da.location_number FOR UPDATE`,[cycle.id,box.sku])).rows;
-        let assignment=null;
-        for(const candidate of skuAssignments){const filled=Number((await client.query(`SELECT COALESCE(SUM(qty),0)::int AS filled FROM scan_events WHERE cycle_id=$1 AND location_number=$2`,[cycle.id,candidate.location_number])).rows[0].filled);if(filled+box.quantity<=candidate.capacity){assignment=candidate;break}}
+        let assignment=skuAssignments[0]||null;
         if(!assignment){
-          const next=(await client.query(`SELECT sl.* FROM sorting_locations sl WHERE NOT EXISTS (SELECT 1 FROM daily_assignments da WHERE da.cycle_id=$1 AND da.location_number=sl.location_number) ORDER BY sl.location_number LIMIT 1 FOR UPDATE`,[cycle.id])).rows[0];
-          if(!next){if(rawMode){await client.query('ROLLBACK');return json(res,409,{error:'NO AVAILABLE SORTING LOCATION'})}await client.query(`INSERT INTO exceptions(box_id,reason,warehouse_date,user_id,device_id) VALUES($1,$2,$3,$4,$5)`,[boxId,'NO AVAILABLE SORTING LOCATION',date,req.user.id,input.deviceId||'unknown']);await client.query('COMMIT');return json(res,409,{error:'NO AVAILABLE SORTING LOCATION',exception:true})}
+          await client.query('SELECT pg_advisory_xact_lock(hashtext($1))',['dockflow:physical-locations']);
+          const number=(await client.query(`SELECT COALESCE(MAX(location_number),0)+1 AS n FROM daily_assignments WHERE cycle_id=$1`,[cycle.id])).rows[0].n;
+          const next=(await client.query(`INSERT INTO sorting_locations(location_number) VALUES($1) ON CONFLICT(location_number) DO UPDATE SET location_number=EXCLUDED.location_number RETURNING *`,[number])).rows[0];
           assignment=(await client.query(`INSERT INTO daily_assignments(cycle_id,warehouse_date,sku,location_number,capacity,assigned_by) VALUES($1,$2,$3,$4,$5,$6) RETURNING *`,[cycle.id,date,box.sku,next.location_number,next.capacity,req.user.id])).rows[0];
         }
         const event=(await client.query(`INSERT INTO scan_events(box_id,sku,qty,destination,location_number,warehouse_date,cycle_id,user_id,device_id,inbound_id,client_id,box_sequence,scanned_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING box_id AS "boxId",sku,qty,location_number AS destination,warehouse_date AS "warehouseDate",scanned_at AS "scannedAt",user_id AS "userId",device_id AS "deviceId"`,[boxId,box.sku,box.quantity,`LOCATION ${assignment.location_number}`,assignment.location_number,date,cycle.id,req.user.id,input.deviceId||'unknown',input.inboundId||null,input.clientId||null,input.boxSequence||null,scannedAt])).rows[0];
@@ -246,5 +250,5 @@ const server=http.createServer(async(req,res)=>{
     const data=await readFile(resolved);const types={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.jsx':'text/javascript; charset=utf-8','.css':'text/css','.json':'application/json; charset=utf-8','.webmanifest':'application/manifest+json; charset=utf-8','.svg':'image/svg+xml','.png':'image/png'};res.writeHead(200,{'content-type':types[extname(resolved)]||'application/octet-stream','cache-control':path==='/setup'||path.startsWith('/api/')?'no-store':'public, max-age=0, must-revalidate'});res.end(data);
   }catch(err){console.error(err);json(res,500,{error:'Internal server error'})}
 });
-if(process.argv[1]===fileURLToPath(import.meta.url)){if(!process.env.DATABASE_URL)console.error('DATABASE_URL is not set; API requests will return 503');server.listen(Number(process.env.PORT)||3000,()=>console.log(`DockFlow running on port ${process.env.PORT||3000}`))}
+if(process.argv[1]===fileURLToPath(import.meta.url)){if(!process.env.DATABASE_URL)console.error('DATABASE_URL is not set; API requests will return 503');migrateUnlimited().then(()=>server.listen(Number(process.env.PORT)||3000,()=>console.log(`DockFlow running on port ${process.env.PORT||3000}`))).catch(err=>{console.error("Database migration failed",err);process.exit(1)})}
 export {server,warehouseDate};
