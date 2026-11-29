@@ -1,3 +1,4 @@
+```
 <!doctype html>
 <html lang="en">
 <head>
@@ -15,10 +16,17 @@
     .pda-mode{min-height:calc(100vh - 76px);background:#09111e;color:#fff;padding:clamp(16px,4vw,44px);display:flex;flex-direction:column;gap:18px}.pda-mode h2{font-size:clamp(24px,5vw,38px);margin:0}.pda-mode .pda-sub{color:#aebed2;margin:0}.pda-camera{position:relative;min-height:260px;border:2px solid #29425f;border-radius:16px;background:#101e30;display:grid;place-items:center;overflow:hidden}.pda-camera video{width:100%;height:100%;max-height:45vh;object-fit:cover}.pda-camera .reticle{position:absolute;width:62%;height:45%;border:3px solid #62a1ff;border-radius:14px;box-shadow:0 0 0 999px #07101bcc}.pda-manual{display:flex;gap:10px}.pda-manual input{flex:1;min-width:0;border:2px solid #38516e;border-radius:12px;background:#fff;color:#172235;padding:16px;font-size:18px}.pda-button{min-height:58px;font-size:18px;border-radius:12px}.pda-success{background:#0aa474;border-radius:16px;text-align:center;padding:clamp(24px,8vw,70px) 12px}.pda-success .location-destination{font-size:clamp(42px,12vw,90px);line-height:1.05}.pda-success .move-box{font-size:clamp(27px,7vw,54px)}.pda-error{color:#ffb8bd;background:#49232b;border-radius:10px;padding:12px}.pda-exit{align-self:flex-start;background:#22364e;color:#fff}.pda-mode .small{color:#aebed2}@media(max-width:600px){.pda-mode{min-height:calc(100vh - 66px);padding:18px 12px}.pda-manual{flex-direction:column}.pda-manual .btn{width:100%}}
   .login{min-height:100vh;display:grid;place-content:center;gap:14px;padding:24px;background:var(--navy);color:#fff}.login h1{font:700 30px Space Grotesk;margin:0}.login h1 span{color:#62a1ff}.login h2{margin:0 0 6px}.login input{width:min(360px,90vw);padding:13px;border:0;border-radius:8px}.login .toast{position:static}.login .btn{width:100%}</style>
 </head>
-<body><div id="root"></div>
-  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
-  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
-  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
-  <script src="app.jsx" type="text/babel"></script>
-  <script>if('serviceWorker' in navigator) window.addEventListener('load',()=>navigator.serviceWorker.register('/sw.js').catch(()=>{}));</script>
-</body></html>
+<body><div id="root"><div style="padding:30px;font:16px sans-serif">Opening DockFlow…</div></div>
+<script>
+(function(){
+ var root=document.getElementById('root'), timer;
+ function fail(message){if(root.querySelector('[data-startup]') || !root.children.length){root.textContent='';var panel=document.createElement('div');panel.style.cssText='padding:30px;font:16px sans-serif';panel.textContent='DockFlow could not start: '+message;var retry=document.createElement('button');retry.textContent='Retry';retry.style.cssText='display:block;margin-top:20px;padding:12px';retry.onclick=function(){location.reload()};panel.appendChild(retry);root.appendChild(panel);}}
+ root.firstElementChild.setAttribute('data-startup','1');
+ window.addEventListener('error',function(e){fail(e.message||'Script failed to load')});
+ window.addEventListener('unhandledrejection',function(e){fail(String(e.reason||'Startup failed'))});
+ function load(url){return new Promise(function(resolve,reject){var script=document.createElement('script');script.src=url;script.onload=resolve;script.onerror=function(){reject(new Error('Cannot load '+url))};document.head.appendChild(script)})}
+ timer=setTimeout(function(){fail('Startup timed out. Check internet access and Chrome version.')},45000);
+ load('https://unpkg.com/react@18.3.1/umd/react.production.min.js').then(function(){return load('https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js')}).then(function(){return load('https://unpkg.com/@babel/standalone@7.26.10/babel.min.js')}).then(function(){return fetch('/app.jsx',{cache:'no-store'})}).then(function(r){if(!r.ok)throw new Error('Application HTTP '+r.status);return r.text()}).then(function(source){var compiled=Babel.transform(source,{presets:[['env',{targets:{chrome:'70'},modules:false}],'react']}).code;var script=document.createElement('script');script.text=compiled;document.head.appendChild(script);}).catch(function(e){fail(e.message)});
+ if('serviceWorker' in navigator){navigator.serviceWorker.register('/sw.js',{updateViaCache:'none'}).catch(function(){})}
+})();
+</script></body></html>
