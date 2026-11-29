@@ -4,7 +4,7 @@ import {extname, join, normalize} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import pg from 'pg';
 import bcrypt from 'bcryptjs';
-import {randomBytes,createHash,timingSafeEqual} from 'node:crypto';
+import {randomBytes,createHash,timingSafeEqual,randomUUID} from 'node:crypto';
 
 const {Pool}=pg;
 const root=fileURLToPath(new URL('.',import.meta.url));
@@ -213,9 +213,10 @@ const server=http.createServer(async(req,res)=>{
     if(path==='/api/exceptions'&&req.method==='GET'){const {rows}=await query(`SELECT id,box_id AS box,reason,status,warehouse_date AS "warehouseDate",resolved_at AS "resolvedAt" FROM exceptions ORDER BY (status='open') DESC,created_at DESC`);return json(res,200,rows)}
     const exceptionMatch=path.match(/^\/api\/exceptions\/([^/]+)\/resolve$/);if(exceptionMatch&&req.method==='POST'){const {rows}=await query(`UPDATE exceptions SET status='resolved',resolved_at=now() WHERE id=$1 RETURNING id,box_id AS box,reason,status,resolved_at AS "resolvedAt"`,[exceptionMatch[1]]);return rows[0]?json(res,200,rows[0]):json(res,404,{error:'Exception not found'})}
     if(path==='/api/scans'&&req.method==='POST'){
-      const input=await body(req);if(!input)return json(res,400,{error:'Invalid JSON'});const boxId=String(input.boxId||'').trim().toUpperCase();if(!boxId)return json(res,400,{error:'boxId is required'});
+      const input=await body(req);if(!input)return json(res,400,{error:'Invalid JSON'});const rawMode=typeof input.rawCode==='string';const rawCode=rawMode?input.rawCode:null;if(rawMode&&(!rawCode.trim()||rawCode.includes('\u0000')||Buffer.byteLength(rawCode,'utf8')>2000))return json(res,400,{error:'Invalid or oversized sorting code'});const boxId=rawMode?'AUTO-'+randomUUID().toUpperCase():String(input.boxId||'').trim().toUpperCase();if(!boxId)return json(res,400,{error:'boxId is required'});
       const client=await pool.connect();try{
         await client.query('BEGIN');const scannedAt=new Date();const date=warehouseDateAt(scannedAt);const found=await client.query('SELECT b.*,p.name FROM boxes b JOIN products p USING(sku) WHERE b.box_id=$1 FOR UPDATE',[boxId]);let box=found.rows[0];
+        if(rawMode){await client.query('INSERT INTO products(sku,name) VALUES($1,$2) ON CONFLICT (sku) DO NOTHING',[rawCode,rawCode]);box=(await client.query(`INSERT INTO boxes(box_id,sku,quantity,status) VALUES($1,$2,1,'pending') RETURNING *`,[boxId,rawCode])).rows[0]}
         if(!box){if(!input.sku||!Number.isInteger(input.qty)||input.qty<1){await client.query('ROLLBACK');return json(res,400,{error:'Unknown box; sku and positive integer qty are required'})}box=(await client.query(`INSERT INTO boxes(box_id,sku,quantity,status) VALUES($1,$2,$3,'pending') RETURNING *`,[boxId,String(input.sku).trim().toUpperCase(),input.qty])).rows[0]}
         const existing=await client.query(`SELECT box_id AS "boxId",sku,qty,location_number AS destination,scanned_at AS "scannedAt" FROM scan_events WHERE box_id=$1`,[boxId]);if(existing.rows[0]){await client.query('ROLLBACK');return json(res,409,{error:'Duplicate scan',previous:existing.rows[0]})}
         const cycle=await openCycle(client,date,req.user.id,'auto',scannedAt);
@@ -225,7 +226,7 @@ const server=http.createServer(async(req,res)=>{
         for(const candidate of skuAssignments){const filled=Number((await client.query(`SELECT COALESCE(SUM(qty),0)::int AS filled FROM scan_events WHERE cycle_id=$1 AND location_number=$2`,[cycle.id,candidate.location_number])).rows[0].filled);if(filled+box.quantity<=candidate.capacity){assignment=candidate;break}}
         if(!assignment){
           const next=(await client.query(`SELECT sl.* FROM sorting_locations sl WHERE NOT EXISTS (SELECT 1 FROM daily_assignments da WHERE da.cycle_id=$1 AND da.location_number=sl.location_number) ORDER BY sl.location_number LIMIT 1 FOR UPDATE`,[cycle.id])).rows[0];
-          if(!next){await client.query(`INSERT INTO exceptions(box_id,reason,warehouse_date,user_id,device_id) VALUES($1,$2,$3,$4,$5)`,[boxId,'NO AVAILABLE SORTING LOCATION',date,req.user.id,input.deviceId||'unknown']);await client.query('COMMIT');return json(res,409,{error:'NO AVAILABLE SORTING LOCATION',exception:true})}
+          if(!next){if(rawMode){await client.query('ROLLBACK');return json(res,409,{error:'NO AVAILABLE SORTING LOCATION'})}await client.query(`INSERT INTO exceptions(box_id,reason,warehouse_date,user_id,device_id) VALUES($1,$2,$3,$4,$5)`,[boxId,'NO AVAILABLE SORTING LOCATION',date,req.user.id,input.deviceId||'unknown']);await client.query('COMMIT');return json(res,409,{error:'NO AVAILABLE SORTING LOCATION',exception:true})}
           assignment=(await client.query(`INSERT INTO daily_assignments(cycle_id,warehouse_date,sku,location_number,capacity,assigned_by) VALUES($1,$2,$3,$4,$5,$6) RETURNING *`,[cycle.id,date,box.sku,next.location_number,next.capacity,req.user.id])).rows[0];
         }
         const event=(await client.query(`INSERT INTO scan_events(box_id,sku,qty,destination,location_number,warehouse_date,cycle_id,user_id,device_id,inbound_id,client_id,box_sequence,scanned_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING box_id AS "boxId",sku,qty,location_number AS destination,warehouse_date AS "warehouseDate",scanned_at AS "scannedAt",user_id AS "userId",device_id AS "deviceId"`,[boxId,box.sku,box.quantity,`LOCATION ${assignment.location_number}`,assignment.location_number,date,cycle.id,req.user.id,input.deviceId||'unknown',input.inboundId||null,input.clientId||null,input.boxSequence||null,scannedAt])).rows[0];
